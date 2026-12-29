@@ -47,13 +47,16 @@ def fr(x, d=2):
     return f"{x:,.{d}f}".replace(",", "\u00a0").replace(".", ",")
 
 
-def classer(s, seuil):
-    """Applique la condition minimale, puis les seuils 0,50 et 0,25 (section 3.7.1)."""
+def classer(s, seuil, stabilite):
+    """Condition minimale, seuils 0,50 et 0,25 (section 3.7.1), puis règle de stabilité (chapitre IV)."""
     ind = regles[regles.secteur == s].iloc[0]["indicateur"]
     val = det[s][det[s].code == ind]["valeur"].reindex(synth.index)
     C = synth[f"C_{s}"]
     score = np.select([C >= 0.50, C >= 0.25], CLASSES[:2], CLASSES[2])
-    return val, pd.Series(np.where(val >= seuil, score, CLASSES[2]), index=synth.index)
+    cl = pd.Series(np.where(val >= seuil, score, CLASSES[2]), index=synth.index)
+    if stabilite:                                          # prioritaire, mais hors des 7 premières dans au moins un test
+        cl = cl.mask((cl == CLASSES[0]) & (synth[f"pire_rang_{s}"] > 7), CLASSES[1])
+    return val, cl
 
 
 st.sidebar.title("Cadre décisionnel RDC")
@@ -64,15 +67,18 @@ defaut = float(regle["seuil_calcule"])
 seuil = st.sidebar.number_input(f"Condition minimale : {regle['libelle'].lower()} ({regle['unite']})",
                                 min_value=0.0, value=defaut, step=1.0, key=f"seuil_{s}",
                                 help="Valeur par défaut : premier quartile (Q1). Remplacez-la par le besoin réel de votre projet.")
-val, classe = classer(s, seuil)
-st.sidebar.caption("Modifier ce seuil change les classes, jamais les scores ni les rangs.")
-st.sidebar.info("Données 2024. Classes provisoires avant les tests de sensibilité. "
+stab = st.sidebar.checkbox("Tenir compte des tests de sensibilité", value=True, key="stab",
+                           help="Une province prioritaire qui sort des 7 premières places dans au moins un test passe « À étudier ».")
+val, classe = classer(s, seuil, stab)
+st.sidebar.caption("Ces deux réglages changent les classes, jamais les scores ni les rangs.")
+st.sidebar.info("Données 2024. "
                 "Le cadre présélectionne des provinces ; il ne calcule pas la rentabilité d'un projet.")
 
 if page == "Classement et carte":
     st.title(f"Où investir ? {SECTEURS[s]}")
     for col, c in zip(st.columns(3), CLASSES):
-        col.metric(c, f"{int((classe == c).sum())} provinces")
+        n = int((classe == c).sum())
+        col.metric(c, f"{n} province{'s' if n > 1 else ''}")
     g, d = st.columns([1, 1.15])
     with g:
         vue = st.radio("Afficher sur la carte", ["Classe", "Score C"], horizontal=True)
@@ -127,11 +133,12 @@ elif page == "Fiche d'une province":
     c = st.columns([1, 1, 1.7, 1])
     c[0].metric("Rang", f"{r[f'rang_{s}']} / 26")
     c[1].metric("Score C", fr(r[f"C_{s}"], 3))
-    c[2].metric("Classe provisoire", classe[pc])
+    c[2].metric("Classe finale" if stab else "Classe provisoire", classe[pc])
     c[3].metric("Risque", r["niveau_risque"].capitalize())
     if val[pc] < seuil:
         st.warning(f"Condition minimale non remplie : {regle['libelle'].lower()} = {fr(val[pc])} {regle['unite']} "
                    f"(seuil : {fr(seuil)}).")
+    st.caption(f"Rang selon les poids testés : de {int(r[f'meilleur_rang_{s}'])} à {int(r[f'pire_rang_{s}'])} (tests de sensibilité).")
     x = det[s].loc[pc].copy()
     x["nom"] = x["code"] + " " + x["indicateur"]
     g, d = st.columns(2)
@@ -164,7 +171,7 @@ else:
     st.title("Dans quel secteur investir ?")
     st.caption("On compare les rangs, pas les scores : les deux scores ne reposent pas sur les mêmes indicateurs.")
     a, t = synth["rang_agriculture"], synth["rang_transport"]
-    cl = {k: classer(k, float(st.session_state.get(f"seuil_{k}", regles[regles.secteur == k].iloc[0]["seuil_calcule"])))[1]
+    cl = {k: classer(k, float(st.session_state.get(f"seuil_{k}", regles[regles.secteur == k].iloc[0]["seuil_calcule"])), stab)[1]
           for k in SECTEURS}
     tab = pd.DataFrame({"Province": synth["province"], "Rang manioc": a, "Classe manioc": cl["agriculture"],
                         "Rang transport": t, "Classe transport": cl["transport"],
